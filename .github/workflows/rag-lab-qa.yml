@@ -1,0 +1,142 @@
+name: RAG Lab QA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'rag-lab/**'
+      - '.github/workflows/rag-lab-qa.yml'
+permissions:
+  contents: read
+jobs:
+  game-anything:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install official Game-Anything in isolated workspace
+        run: |
+          mkdir -p "$RUNNER_TEMP/ga-studio"
+          cd "$RUNNER_TEMP/ga-studio"
+          npx --yes game-anything@0.1.3 init 2>&1 | tee "$RUNNER_TEMP/ga-install.log"
+          npx --no-install ga doctor --require-browser 2>&1 | tee "$RUNNER_TEMP/ga-doctor.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: game-anything-diagnostics
+          path: |
+            ${{ runner.temp }}/ga-install.log
+            ${{ runner.temp }}/ga-doctor.log
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/rag-qa"
+          cd "$RUNNER_TEMP/rag-qa"
+          npm init -y
+          npm install --save-exact playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Test local build and published site
+        env:
+          LIVE_URL: https://vichepaev22.github.io/continuum-motion-atlas/rag-lab/
+        run: |
+          mkdir -p "$RUNNER_TEMP/rag-qa/evidence"
+          python3 -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/rag-qa/evidence/server.log" 2>&1 &
+          cd "$RUNNER_TEMP/rag-qa"
+          cat > test.cjs <<'JS'
+          const {chromium} = require('playwright');
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const results = [];
+          async function play(browser, url, label, mobile) {
+            const page = await browser.newPage({viewport: mobile ? {width:390,height:844} : {width:1440,height:1000}, isMobile:mobile, hasTouch:mobile});
+            const errors = [];
+            page.on('pageerror', e => errors.push(e.message));
+            const entry = {label,url,missions:[],errors,status:'failed'};
+            results.push(entry);
+            try {
+              const response = await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+              assert(response && response.ok(),'Page did not load');
+              await page.locator('#missionTitle').waitFor();
+              assert.equal(await page.locator('#missions button').count(),5);
+              await page.screenshot({path:'evidence/'+label+'-start.png',fullPage:true});
+              assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Horizontal overflow');
+              await page.locator('#manual').click();
+              assert(await page.locator('#help').isVisible());
+              await page.locator('#manual').click();
+              for(let i=0;i<5;i++){
+                await page.locator('#missions button').nth(i).click();
+                assert(await page.locator('#send').isDisabled());
+                // A deliberately impossible similarity threshold must not solve answerable missions.
+                await page.locator('#threshold').fill('0.9');
+                await page.locator('#search').click();
+                await page.locator('#send').click();
+                assert(await page.locator('#feedback .feedback').isVisible(),'Expected negative feedback');
+                let solved=false;
+                let chosen=null;
+                await page.locator('#threshold').fill('0');
+                if(i===4){
+                  await page.locator('#search').click();
+                  await page.locator('#abstain').click();
+                  solved=await page.locator('#feedback .success').isVisible();
+                  chosen={action:'abstain'};
+                }else{
+                  outer: for(const method of ['sem','hybrid','lex'])
+                    for(const chunk of ['1','2','4'])
+                      for(const topk of ['1','2','3','4','5']){
+                        const version=i===3?'current':'all';
+                        await page.locator('#method').selectOption(method);
+                        await page.locator('#chunk').selectOption(chunk);
+                        await page.locator('#topk').selectOption(topk);
+                        await page.locator('#version').selectOption(version);
+                        await page.locator('#search').click();
+                        await page.locator('#send').click();
+                        if(await page.locator('#feedback .success').isVisible()){
+                          solved=true; chosen={method,chunk,topk,version}; break outer;
+                        }
+                      }
+                }
+                assert(solved,'Mission '+(i+1)+' could not be solved');
+                entry.missions.push({mission:i+1,chosen,answer:await page.locator('#reply').innerText()});
+                await page.screenshot({path:'evidence/'+label+'-mission-'+(i+1)+'.png',fullPage:true});
+                if(i<4){await page.locator('#next').click();}
+              }
+              assert.equal(await page.locator('#completed').innerText(),'5/5');
+              assert.equal(await page.locator('#rep').innerText(),'500 XP');
+              await page.reload();
+              assert.equal(await page.locator('#completed').innerText(),'5/5','Progress must persist');
+              assert.deepEqual(errors,[]);
+              page.once('dialog', d=>d.accept());
+              await page.locator('#reset').click();
+              assert.equal(await page.locator('#completed').innerText(),'0/5','Reset must clear progress');
+              entry.status='passed';
+            }catch(e){entry.error=e.message; await page.screenshot({path:'evidence/'+label+'-failure.png',fullPage:true}).catch(()=>{});}
+            finally{await page.close();}
+          }
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            try{
+              for(const [url,label] of [['http://127.0.0.1:8765/rag-lab/','local'],[process.env.LIVE_URL,'live']]){
+                await play(browser,url,label+'-desktop',false);
+                await play(browser,url,label+'-mobile',true);
+              }
+            }finally{await browser.close();fs.writeFileSync('evidence/results.json',JSON.stringify(results,null,2));}
+            console.log(JSON.stringify(results,null,2));
+            if(results.some(r=>r.status!=='passed'))process.exitCode=1;
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
+          node test.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rag-lab-browser-evidence
+          path: ${{ runner.temp }}/rag-qa/evidence
