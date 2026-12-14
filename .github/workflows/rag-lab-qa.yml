@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   game-anything:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/setup-node@v4
@@ -29,7 +29,7 @@ jobs:
             ${{ runner.temp }}/ga-install.log
             ${{ runner.temp }}/ga-doctor.log
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +51,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/rag-qa/evidence"
           python3 -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/rag-qa/evidence/server.log" 2>&1 &
+          for i in {1..20}; do curl -fsS http://127.0.0.1:8765/rag-lab/ >/dev/null && break; sleep 1; done
           cd "$RUNNER_TEMP/rag-qa"
           cat > test.cjs <<'JS'
           const {chromium} = require('playwright');
