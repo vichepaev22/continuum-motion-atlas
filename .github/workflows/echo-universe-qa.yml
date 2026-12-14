@@ -1,0 +1,66 @@
+name: Echo Worlds browser QA
+on:
+  push:
+    paths:
+      - 'echo-universe/**'
+      - '.github/workflows/echo-universe-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - name: Test all story routes
+        run: |
+          mkdir -p echo-qa
+          cat > echo-test.cjs <<'EOF'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const browser=await chromium.launch();
+            for(const [device,viewport] of [['desktop',{width:1440,height:900}],['mobile',{width:390,height:844}]]){
+              for(const branch of ['nara','sael']){
+                for(const ending of ['free','order']){
+                  const page=await browser.newPage({viewport});
+                  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+                  await page.goto('file://'+process.cwd()+'/echo-universe/index.html');
+                  const click=(a,i)=>page.locator('[data-a="'+a+'"]'+(i===undefined?'':'[data-i="'+i+'"]')).first().click();
+                  await page.screenshot({path:'echo-qa/'+device+'-intro.png',fullPage:true});
+                  await click('start');
+                  assert.ok(await page.locator('[data-a="open"][data-i="d"]').isDisabled());
+                  await click('open','a');await click('pick',0);await click('pick',2);await click('check');await click('map');
+                  await click('choose',branch);
+                  for(const id of ['c','b','d']){
+                    await click('open',id);
+                    for(const i of ({b:[1],c:[1,3],d:[0,1,2]}[id]))await click('pick',i);
+                    await page.screenshot({path:'echo-qa/'+device+'-'+id+'.png',fullPage:true});
+                    await click('check');await click('map');
+                  }
+                  await click('ending',ending);
+                  const s=await page.evaluate(()=>window.echo.state());
+                  assert.equal(s.done.length,4);assert.equal(s.ending,ending);
+                  assert.deepEqual(errors,[]);
+                  await page.reload();
+                  assert.equal((await page.evaluate(()=>window.echo.state())).ending,ending);
+                  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+                  await page.screenshot({path:'echo-qa/'+device+'-'+branch+'-'+ending+'.png',fullPage:true});
+                  await page.close();
+                }
+              }
+            }
+            await browser.close();
+          })().catch(e=>{console.error(e);process.exit(1)});
+          EOF
+          node echo-test.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: echo-worlds-screenshots
+          path: echo-qa
