@@ -54,86 +54,66 @@ jobs:
           for i in {1..20}; do curl -fsS http://127.0.0.1:8765/rag-lab/ >/dev/null && break; sleep 1; done
           cd "$RUNNER_TEMP/rag-qa"
           cat > test.cjs <<'JS'
-          const {chromium} = require('playwright');
+          const { chromium } = require('playwright');
           const assert = require('node:assert/strict');
           const fs = require('node:fs');
-          const results = [];
-          async function play(browser, url, label, mobile) {
-            const page = await browser.newPage({viewport: mobile ? {width:390,height:844} : {width:1440,height:1000}, isMobile:mobile, hasTouch:mobile});
-            const errors = [];
-            page.on('pageerror', e => errors.push(e.message));
-            const entry = {label,url,missions:[],errors,status:'failed'};
-            results.push(entry);
-            try {
-              const response = await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
-              assert(response && response.ok(),'Page did not load');
-              await page.locator('#missionTitle').waitFor();
-              assert.equal(await page.locator('#missions button').count(),5);
-              await page.screenshot({path:'evidence/'+label+'-start.png',fullPage:true});
-              assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Horizontal overflow');
-              await page.locator('#manual').click();
-              assert(await page.locator('#help').isVisible());
-              await page.locator('#manual').click();
-              for(let i=0;i<5;i++){
-                await page.locator('#missions button').nth(i).click();
-                assert(await page.locator('#send').isDisabled());
-                // A deliberately impossible similarity threshold must not solve answerable missions.
-                await page.locator('#threshold').fill('0.9');
-                await page.locator('#search').click();
-                await page.locator('#send').click();
-                assert(await page.locator('#feedback .feedback').isVisible(),'Expected negative feedback');
-                let solved=false;
-                let chosen=null;
-                await page.locator('#threshold').fill('0');
-                if(i===4){
-                  await page.locator('#search').click();
-                  await page.locator('#abstain').click();
-                  solved=await page.locator('#feedback .success').isVisible();
-                  chosen={action:'abstain'};
-                }else{
-                  outer: for(const method of ['sem','hybrid','lex'])
-                    for(const chunk of ['1','2','4'])
-                      for(const topk of ['1','2','3','4','5']){
-                        const version=i===3?'current':'all';
-                        await page.locator('#method').selectOption(method);
-                        await page.locator('#chunk').selectOption(chunk);
-                        await page.locator('#topk').selectOption(topk);
-                        await page.locator('#version').selectOption(version);
-                        await page.locator('#search').click();
-                        await page.locator('#send').click();
-                        if(await page.locator('#feedback .success').isVisible()){
-                          solved=true; chosen={method,chunk,topk,version}; break outer;
-                        }
-                      }
-                }
-                assert(solved,'Mission '+(i+1)+' could not be solved');
-                entry.missions.push({mission:i+1,chosen,answer:await page.locator('#reply').innerText()});
-                await page.screenshot({path:'evidence/'+label+'-mission-'+(i+1)+'.png',fullPage:true});
-                if(i<4){await page.locator('#next').click();}
-              }
-              assert.equal(await page.locator('#completed').innerText(),'5/5');
-              assert.equal(await page.locator('#rep').innerText(),'500 XP');
-              await page.reload();
-              assert.equal(await page.locator('#completed').innerText(),'5/5','Progress must persist');
-              assert.deepEqual(errors,[]);
-              page.once('dialog', d=>d.accept());
-              await page.locator('#reset').click();
-              assert.equal(await page.locator('#completed').innerText(),'0/5','Reset must clear progress');
-              entry.status='passed';
-            }catch(e){entry.error=e.message; await page.screenshot({path:'evidence/'+label+'-failure.png',fullPage:true}).catch(()=>{});}
-            finally{await page.close();}
-          }
-          (async()=>{
-            const browser=await chromium.launch({headless:true});
+          const results=[];
+          const solutions=[[1,3],[0,1],[0,1],[1],[1],[1],[2,4,6,1,3,5,0]];
+          async function play(browser,url,label,mobile){
+            const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1440,height:1000},isMobile:mobile,hasTouch:mobile});
+            const errors=[];page.on('pageerror',e=>errors.push(e.message));
+            const entry={label,url,quests:[],errors,status:'failed'};results.push(entry);
             try{
-              for(const [url,label] of [['http://127.0.0.1:8765/rag-lab/','local'],[process.env.LIVE_URL,'live']]){
-                await play(browser,url,label+'-desktop',false);
-                await play(browser,url,label+'-mobile',true);
+              let ready=false;
+              for(let i=0;i<18;i++){
+                const response=await page.goto(url+'?qa='+Date.now(),{waitUntil:'domcontentloaded',timeout:30000});
+                if(response?.ok()&&await page.locator('#openquest').count()){ready=true;break}
+                await page.waitForTimeout(5000);
               }
-            }finally{await browser.close();fs.writeFileSync('evidence/results.json',JSON.stringify(results,null,2));}
-            console.log(JSON.stringify(results,null,2));
-            if(results.some(r=>r.status!=='passed'))process.exitCode=1;
-          })().catch(e=>{console.error(e);process.exitCode=1;});
+              assert(ready,'New quest build not available');
+              assert.equal(await page.locator('#keys').innerText(),'0/7');
+              assert.equal(await page.locator('.map-node.locked').count(),6);
+              assert(await page.locator('#right').isDisabled());
+              assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Horizontal overflow');
+              await page.screenshot({path:'evidence/'+label+'-start.png',fullPage:true});
+              for(let i=0;i<7;i++){
+                if(i===0){await page.locator('.map-node').nth(0).click()}
+                await page.locator('#openquest').click();
+                assert(await page.locator('#quest').isVisible());
+                await page.locator('#check').click();
+                assert(await page.locator('#feedback.bad').isVisible(),'Empty solution should fail');
+                if(i===0){await page.locator('#hint').click();assert(await page.locator('#hintbox').isVisible())}
+                const selector=i===0?'#mechanic button':'#mechanic button.tile';
+                for(const n of solutions[i])await page.locator(selector).nth(n).click();
+                await page.locator('#check').click();
+                assert(await page.locator('#feedback.good').isVisible(),'Quest '+(i+1)+' failed');
+                assert.equal(await page.locator('#keys').innerText(),(i+1)+'/7');
+                entry.quests.push({quest:i+1,feedback:await page.locator('#feedback').innerText()});
+                await page.screenshot({path:'evidence/'+label+'-quest-'+(i+1)+'.png',fullPage:true});
+                await page.locator('#next').click();
+              }
+              assert(await page.locator('#ending').isVisible());
+              assert.equal(await page.locator('#xp').innerText(),'690');
+              await page.reload();
+              assert.equal(await page.locator('#keys').innerText(),'7/7','Progress must persist');
+              assert(await page.locator('#ending').isVisible());
+              await page.locator('#openquest').click();
+              for(const n of solutions[6])await page.locator('#mechanic button.tile').nth(n).click();
+              await page.locator('#check').click();
+              assert.equal(await page.locator('#xp').innerText(),'690','No replay farming');
+              assert.deepEqual(errors,[]);
+              page.once('dialog',d=>d.accept());await page.locator('#restart').click();
+              assert.equal(await page.locator('#keys').innerText(),'0/7');
+              entry.status='passed';
+            }catch(e){entry.error=e.message;await page.screenshot({path:'evidence/'+label+'-failure.png',fullPage:true}).catch(()=>{})}
+            finally{await page.close()}
+          }
+          (async()=>{const browser=await chromium.launch({headless:true});try{
+          for(const [url,label] of [['http://127.0.0.1:8765/rag-lab/','local'],[process.env.LIVE_URL,'live']]){
+          await play(browser,url,label+'-desktop',false);await play(browser,url,label+'-mobile',true)}
+          }finally{await browser.close();fs.writeFileSync('evidence/results.json',JSON.stringify(results,null,2))}
+          console.log(JSON.stringify(results,null,2));if(results.some(r=>r.status!=='passed'))process.exitCode=1
+          })().catch(e=>{console.error(e);process.exitCode=1});
           JS
           node test.cjs
       - uses: actions/upload-artifact@v4
