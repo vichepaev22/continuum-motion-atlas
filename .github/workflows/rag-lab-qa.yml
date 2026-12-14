@@ -67,7 +67,7 @@ jobs:
               let ready=false;
               for(let i=0;i<18;i++){
                 const response=await page.goto(url+'?qa='+Date.now(),{waitUntil:'domcontentloaded',timeout:30000});
-                if(response?.ok()&&await page.locator('#openquest').count()){ready=true;break}
+                if(response?.ok()&&await page.locator('meta[name="rag-quest-ui"][content="3"]').count()){ready=true;break}
                 await page.waitForTimeout(5000);
               }
               assert(ready,'New quest build not available');
@@ -80,13 +80,23 @@ jobs:
                 if(i===0){await page.locator('.map-node').nth(0).click()}
                 await page.locator('#openquest').click();
                 assert(await page.locator('#quest').isVisible());
+                assert(await page.locator('#story').isVisible());
+                assert(await page.locator('#example').isVisible());
+                assert(await page.locator('.resultpanel').isVisible());
+                assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Quest horizontal overflow');
+                const work=await page.locator('.workpanel').boundingBox(), result=await page.locator('.resultpanel').boundingBox();
+                assert(mobile?result.y>=work.y+work.height-1:result.x>=work.x+work.width-1,'Quest responsive layout');
+                if(i===0){assert.equal(await page.locator('.chunk-card').count(),1);await page.screenshot({path:'evidence/'+label+'-quest-1-initial.png',fullPage:true});}
                 await page.locator('#check').click();
                 assert(await page.locator('#feedback.bad').isVisible(),'Empty solution should fail');
                 if(i===0){await page.locator('#hint').click();assert(await page.locator('#hintbox').isVisible())}
                 const selector=i===0?'#mechanic button':'#mechanic button.tile';
                 for(const n of solutions[i])await page.locator(selector).nth(n).click();
+                if(i===0)assert.equal(await page.locator('.chunk-card').count(),3,'Live chunk preview');
+                await page.screenshot({path:'evidence/'+label+'-quest-'+(i+1)+'-selection.png',fullPage:true});
                 await page.locator('#check').click();
                 assert(await page.locator('#feedback.good').isVisible(),'Quest '+(i+1)+' failed');
+                assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Quest result overflow');
                 assert.equal(await page.locator('#keys').innerText(),(i+1)+'/7');
                 entry.quests.push({quest:i+1,feedback:await page.locator('#feedback').innerText()});
                 await page.screenshot({path:'evidence/'+label+'-quest-'+(i+1)+'.png',fullPage:true});
